@@ -121,7 +121,22 @@ h3 { margin: 0; }
   padding: 12px 14px;
   font-weight: 700;
 }
-.status { margin: 0; font-weight: 700; color: var(--olive); }
+.status {
+  margin: 0;
+  font-weight: 800;
+  font-size: 1.15rem;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #fff;
+  border: 3px solid var(--olive);
+  color: var(--olive);
+}
+.status.bad { border-color: var(--danger); color: var(--danger); background: #fff6f4; }
+.status.wait, .status.live { border-color: #8d6b2f; color: var(--ink); background: #fff8ee; }
+.status.live { border-color: var(--danger); color: var(--danger); background: #fff6f4; }
+.text-input::placeholder, .story::placeholder { color: #5c4636; opacity: 1; }
+.banner-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn.slim { min-height: 56px; }
 .loading { font-family: var(--serif); font-size: 1.4rem; }
 
 .card, .chapter-card {
@@ -135,10 +150,10 @@ h3 { margin: 0; }
 .chapter-card:active, .q-link:active, .btn:active { transform: translateY(1px); }
 
 .progress { display: flex; flex-direction: column; gap: 6px; }
-.progress-row { display: flex; justify-content: space-between; gap: 12px; font-size: 0.95rem; }
-.progress-row strong { font-variant-numeric: tabular-nums; }
+.progress-row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; font-size: 1.05rem; }
+.progress-row strong { font-variant-numeric: tabular-nums; font-size: 1.15rem; }
 .bar {
-  height: 16px;
+  height: 18px;
   background: #e5d3ba;
   border-radius: 999px;
   overflow: hidden;
@@ -325,6 +340,13 @@ h3 { margin: 0; }
   font-weight: 800;
 }
 .banner.warn { background: #fff; border-color: var(--danger); }
+.banner.install-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.install-banner p { margin: 0; flex: 1; font-size: 1rem; }
 
 #toast {
   position: fixed;

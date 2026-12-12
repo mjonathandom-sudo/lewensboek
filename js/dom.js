@@ -92,10 +92,10 @@ export function progressBlock(label, done, total) {
   const bar = el("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(done) });
   const fill = el("span");
   fill.style.width = `${pct}%`;
-  if (done > 0) fill.style.minWidth = "10px";
+  if (done > 0) fill.style.minWidth = "16px";
   bar.append(fill);
   return el("div", { class: "progress" }, [
-    el("div", { class: "progress-row" }, [el("span", { text: label }), el("strong", { text: `${done} / ${total}` })]),
+    el("div", { class: "progress-row" }, [el("span", { text: label }), el("strong", { text: `${done} van ${total}` })]),
     bar,
   ]);
 }

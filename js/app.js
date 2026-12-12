@@ -115,7 +115,38 @@ function applyMutation(json) {
   if (json.skippedIds) state.data.skippedIds = json.skippedIds;
 }
 
-function shell(main, { active, back } = {}) {
+function isInstalled() {
+  return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+}
+
+function showInstallHint() {
+  return state.role === "storyteller" && !isInstalled() && localStorage.getItem("lewensboek.installHide") !== "1";
+}
+
+function installBanner() {
+  return el("div", { class: "banner install-banner" }, [
+    el("p", { text: tr("installBanner") }),
+    el("div", { class: "banner-actions" }, [
+      el("button", { class: "btn primary slim", type: "button", text: tr("installBtn"), onClick: async () => {
+        if (state.installPrompt) {
+          state.installPrompt.prompt();
+          const choice = await state.installPrompt.userChoice;
+          state.installPrompt = null;
+          if (choice && choice.outcome === "accepted") localStorage.setItem("lewensboek.installHide", "1");
+          render();
+          return;
+        }
+        navigate("#/settings");
+      } }),
+      el("button", { class: "text-btn", type: "button", text: tr("installLater"), onClick: () => {
+        localStorage.setItem("lewensboek.installHide", "1");
+        render();
+      } }),
+    ]),
+  ]);
+}
+
+function shell(main, { active, back, install = true } = {}) {
   const frame = el("div", { class: "frame" });
   frame.append(header(back));
   if (state.updateReady) {
@@ -126,6 +157,7 @@ function shell(main, { active, back } = {}) {
     frame.append(el("button", { class: "banner", type: "button", text: label, onClick: () => flushOutbox().then(render) }));
   }
   if (!navigator.onLine) frame.append(el("p", { class: "banner warn", text: tr("offline") }));
+  if (install && showInstallHint()) frame.append(installBanner());
   frame.append(main);
   if (state.role) frame.append(nav(active));
   clear(root).append(frame);
@@ -349,16 +381,71 @@ function renderAnswer(questionId, { mode }) {
     editor.hidden = false;
   }
 
-  function setStatus(message) {
+  const retrySaveBtn = el("button", { class: "btn primary", type: "button", hidden: true, text: tr("retrySave") });
+  let lastTake = null;
+  let takeId = "";
+  let queued = false;
+
+  function setStatus(message, tone) {
     status.hidden = !message;
     status.textContent = message || "";
+    status.className = tone ? `status ${tone}` : "status";
   }
+
+  async function storeTake(result) {
+    lastTake = result;
+    retrySaveBtn.hidden = true;
+    setStatus(tr("savingVoice"), "wait");
+    if (!takeId) takeId = `${questionId}-${Date.now()}`;
+    try {
+      await outbox.put({ id: takeId, owner: person().id, questionId, blob: result.blob, mime: result.mime, seconds: result.seconds });
+      if (!queued) {
+        state.pending += 1;
+        queued = true;
+      }
+    } catch { /* the upload below is still the main path */ }
+    uploadTask = (async () => {
+      const uploaded = await api.uploadBlob(state.token, {
+        blob: result.blob,
+        mime: result.mime,
+        questionId,
+        kind: "audio",
+        onProgress: (done, total) => setStatus(`${tr("savingVoice")} ${done}/${total}`, "wait"),
+      });
+      const attached = await api.post(state.token, {
+        action: "attachMedia",
+        questionId,
+        fileId: uploaded.fileId,
+        kind: "audio",
+        seconds: result.seconds,
+      });
+      applyMutation(attached);
+      try {
+        await outbox.remove(takeId);
+        if (queued) state.pending = Math.max(0, state.pending - 1);
+        queued = false;
+        takeId = "";
+      } catch { /* already gone */ }
+      setStatus(tr("voiceSafe"), "ok");
+      transcribe();
+      return uploaded;
+    })();
+    uploadTask.catch(() => {
+      setStatus(tr("uploadFailed"), "bad");
+      retrySaveBtn.hidden = false;
+    });
+  }
+  retrySaveBtn.addEventListener("click", () => { if (lastTake) storeTake(lastTake); });
 
   async function ensureAudio(fileId) {
     if (!fileId) return;
-    audioBox.replaceChildren(el("p", { class: "help", text: tr("loadingAudio") }));
+    const label = el("p", { class: "status wait", text: tr("loadingAudio") });
+    audioBox.replaceChildren(label);
     try {
-      const blob = await api.fetchMedia(state.token, fileId);
+      const blob = await api.fetchMedia(state.token, fileId, (got, total) => {
+        const pct = total ? Math.min(100, Math.round((got / total) * 100)) : 0;
+        if (pct) label.textContent = `${tr("loadingAudio")} ${pct}%`;
+      });
       const url = URL.createObjectURL(blob);
       state.urls.push(url);
       const audio = el("audio", { controls: true, preload: "metadata", src: url });
@@ -416,6 +503,8 @@ function renderAnswer(questionId, { mode }) {
         recordBtn.classList.add("live");
         recordBtn.setAttribute("aria-pressed", "true");
         timer.hidden = false;
+        retrySaveBtn.hidden = true;
+        setStatus(tr("recordingNow"), "live");
         document.querySelector(".nav")?.setAttribute("hidden", "");
       } catch (error) {
         toast(tr(micErrorKey(error)), true);
@@ -431,6 +520,7 @@ function renderAnswer(questionId, { mode }) {
     document.querySelector(".nav")?.removeAttribute("hidden");
     if (navigator.vibrate) navigator.vibrate(30);
     if (result.seconds < 1) {
+      setStatus("");
       toast(tr("tooShort"));
       return;
     }
@@ -439,42 +529,12 @@ function renderAnswer(questionId, { mode }) {
     recordBtn.classList.add("compact");
     showEditor();
     requestAnimationFrame(() => editor.scrollIntoView({ block: "start" }));
-    const pendingId = `${questionId}-${Date.now()}`;
-    try {
-      await outbox.put({ id: pendingId, owner: person().id, questionId, blob: result.blob, mime: result.mime, seconds: result.seconds });
-      state.pending += 1;
-    } catch { /* the upload below is still the main path */ }
-    setStatus(tr("savingVoice"));
-    uploadTask = (async () => {
-      const uploaded = await api.uploadBlob(state.token, {
-        blob: result.blob,
-        mime: result.mime,
-        questionId,
-        kind: "audio",
-        onProgress: (done, total) => setStatus(`${tr("savingVoice")} ${done}/${total}`),
-      });
-      const attached = await api.post(state.token, {
-        action: "attachMedia",
-        questionId,
-        fileId: uploaded.fileId,
-        kind: "audio",
-        seconds: result.seconds,
-      });
-      applyMutation(attached);
-      try { await outbox.remove(pendingId); state.pending = Math.max(0, state.pending - 1); } catch { /* already gone */ }
-      setStatus(tr("voiceSafe"));
-      transcribe();
-      return uploaded;
-    })();
-    uploadTask.catch(() => {
-      setStatus(tr("uploadFailed"));
-      toast(tr("uploadFailed"), true);
-    });
+    storeTake(result);
   });
 
   async function transcribe() {
     retryBtn.hidden = false;
-    setStatus(tr("writingWords"));
+    setStatus(tr("writingWords"), "wait");
     try {
       const json = await api.post(state.token, { action: "transcribe", questionId });
       applyMutation(json);
@@ -485,9 +545,9 @@ function renderAnswer(questionId, { mode }) {
       } else if (suggested && textArea.value.trim() && textArea.value.trim() !== suggested) {
         useBtn.hidden = false;
       }
-      setStatus(tr("voiceSafe"));
+      setStatus(tr("voiceSafe"), "ok");
     } catch (error) {
-      setStatus(error.code === "quota" ? tr("quota") : tr("transcriptFailed"));
+      setStatus(error.code === "quota" ? tr("quota") : tr("transcriptFailed"), "bad");
     }
   }
   retryBtn.addEventListener("click", () => transcribe());
@@ -560,6 +620,7 @@ function renderAnswer(questionId, { mode }) {
     ...(told ? [] : [timer, recordBtn, hint]),
     saved?.updatedAt ? el("p", { class: "meta", text: tr("answeredOn", { date: api.formatDate(saved.updatedAt, state.lang) }) }) : null,
     status,
+    retrySaveBtn,
     audioBox,
     saved?.audioIds?.length > 1 ? el("p", { class: "meta", text: `${tr("olderAudio")}: ${saved.audioIds.length - 1}` }) : null,
     photoBox,
@@ -587,7 +648,7 @@ function renderAnswer(questionId, { mode }) {
     ]),
   ]);
 
-  shell(main, { active: mode === "today" ? "today" : "book", back });
+  shell(main, { active: mode === "today" ? "today" : "book", back, install: false });
   if (saved?.audioIds?.length) ensureAudio(saved.audioIds.at(-1));
   renderPhotos(saved?.photoIds || []);
   if (saved?.transcriptOriginal && saved.transcriptOriginal !== saved.transcript) {
@@ -615,7 +676,7 @@ function renderBook() {
       chapter.optional ? el("span", { class: "pill", text: tr("extra") }) : null,
       el("h2", { text: textOf(chapter.title) }),
       el("p", { class: "help", text: textOf(chapter.blurb) }),
-      progressBlock(tr("toldCount", { done: prog.answered, total: prog.total }), prog.answered, prog.total),
+      progressBlock(tr("told"), prog.answered, prog.total),
     ]);
   });
   const later = skipped.length
@@ -800,14 +861,16 @@ function renderAdmin() {
   const main = el("main", { class: "main stack" }, [
     el("h1", { class: "display", text: tr("people") }),
     el("p", { class: "help", text: tr("adminIntro") }),
+    el("div", { class: "banner-actions" }, [
+      el("button", { class: "btn primary slim", type: "button", text: tr("addPerson"), onClick: () => navigate("#/admin/new") }),
+      el("button", { class: "btn ghost slim", type: "button", text: tr("sendMail"), onClick: sendMail }),
+    ]),
     people.length ? null : el("p", { text: tr("peopleEmpty") }),
     ...people.map((item) => el("a", { class: "chapter-card", href: `#/admin/person?id=${encodeURIComponent(item.id)}` }, [
       el("h2", { text: item.name }),
       el("p", { class: "meta", text: item.email || "" }),
-      progressBlock(tr("toldCount", { done: item.progress.answered, total: item.progress.total }), item.progress.answered, item.progress.total),
+      progressBlock(tr("told"), item.progress.answered, item.progress.total),
     ])),
-    el("button", { class: "btn ghost", type: "button", text: tr("sendMail"), onClick: sendMail }),
-    el("button", { class: "btn primary", type: "button", text: tr("addPerson"), onClick: () => navigate("#/admin/new") }),
   ]);
   shell(main, { active: "people" });
 }
@@ -1025,6 +1088,16 @@ window.addEventListener("hashchange", render);
 window.addEventListener("online", () => { flushOutbox().then(render); });
 window.addEventListener("offline", render);
 
+async function loadBook() {
+  try {
+    return await api.post(state.token, { action: "bootstrap" });
+  } catch (error) {
+    if (error.code === "auth") throw error;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return await api.post(state.token, { action: "bootstrap" });
+  }
+}
+
 async function boot() {
   applyChrome();
   captureToken();
@@ -1034,8 +1107,12 @@ async function boot() {
     render();
     return;
   }
+  const slowTimer = window.setTimeout(() => {
+    const node = document.querySelector(".loading");
+    if (node) node.textContent = tr("slowLoading");
+  }, 8000);
   try {
-    state.data = await api.post(state.token, { action: "bootstrap" });
+    state.data = await loadBook();
     state.role = state.data.role;
     state.authError = false;
     if (state.role === "storyteller" && state.data.storyteller?.lang) {
@@ -1056,6 +1133,8 @@ async function boot() {
     } else {
       state.bootError = true;
     }
+  } finally {
+    window.clearTimeout(slowTimer);
   }
   render();
 }

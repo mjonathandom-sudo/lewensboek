@@ -15,7 +15,10 @@ export function formatToken(value) {
 }
 
 function endpoint() {
-  return String(window.LEWENSBOEK_API || "").replace(/\/$/, "");
+  const configured = String(window.LEWENSBOEK_API || "").replace(/\/$/, "");
+  const host = typeof location === "undefined" ? "" : location.hostname;
+  if (host === "localhost" || host === "127.0.0.1") return "";
+  return configured;
 }
 
 export function isLocal() {
